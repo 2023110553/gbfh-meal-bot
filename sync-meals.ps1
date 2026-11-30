@@ -19,6 +19,30 @@ try {
     Git-Checked worktree add --detach $worktree origin/main
     Push-Location $worktree
     try {
+        # Count consecutive populated dates rather than JSON date keys.
+        $saved = Get-Content -LiteralPath (Join-Path $worktree 'meals.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        $today = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([datetime]::UtcNow, 'Korea Standard Time').Date
+        $coveredDays = 0
+        for ($offset = 0; $offset -lt 60; $offset++) {
+            $dateKey = $today.AddDays($offset).ToString('yyyy-MM-dd')
+            $dayProperty = $saved.PSObject.Properties[$dateKey]
+            if (!$dayProperty) { break }
+            $complete = $true
+            foreach ($mealName in @('breakfast', 'lunch', 'dinner')) {
+                $mealProperty = $dayProperty.Value.PSObject.Properties[$mealName]
+                $usable = @($mealProperty.Value | Where-Object {
+                    $_ -is [string] -and $_.Trim() -and $_.Trim() -notmatch '^(미등록|등록예정|[-–—\s]+)$'
+                })
+                if (!$usable.Count) { $complete = $false; break }
+            }
+            if (!$complete) { break }
+            $coveredDays++
+        }
+        if ($coveredDays -gt 3) {
+            Write-Output "Skipped collection: $coveredDays complete dates already uploaded; refresh starts at 3 or fewer."
+            return
+        }
+        Write-Output "Only $coveredDays complete dates remain; checking four weeks for published menus."
         # Use fetched scripts and data. Preserve all edits in the user's checkout.
         & (Join-Path $worktree 'collect-meals.ps1')
         Git-Checked add -- meals.json
