@@ -57,13 +57,22 @@ export class Sender extends DurableObject {
           return Response.json({ status: 'record', date: item.date, meal, ntfyQuota: await readNtfyQuota(), record: previous ? {
             status: previous.status, at: previous.at, upstreamStatus: previous.upstreamStatus,
             stage: previous.stage, traceId: previous.traceId, retryAt: previous.retryAt, rateLimit: previous.rateLimit, ntfyCode: previous.ntfyCode, attempts: previous.attempts,
+            retryDisposition: previous.retryDisposition, deliveryWindowEnd: previous.deliveryWindowEnd, rateLimitPolicy: previous.rateLimitPolicy,
             error: previous.error ? safeError(new Error(previous.error), this.env) : undefined,
           } : null })
         }
-        const canRetry = record => manual && probe && retryRejected && record?.status === 'rejected' && record.upstreamStatus === 429 && Date.now() >= (record.retryAt ?? Date.parse(record.at) + 300000) && (record.attempts ?? 1) < 3
-        if (previous && !dryRun && !canRetry(previous)) return Response.json({ status: 'duplicate', record: {
+        const canRetry = record => {
+          const permitted = (!manual || (probe && retryRejected))
+          return permitted && record?.status === 'rejected' && record.upstreamStatus === 429
+            && Date.now() >= (record.retryAt ?? Date.parse(record.at) + 300000)
+            && (record.attempts ?? 1) < 3
+        }
+        if (previous && !dryRun && !canRetry(previous)) return Response.json({
+          status: !manual && previous.status === 'rejected' && previous.upstreamStatus === 429 ? 'deferred' : 'duplicate',
+          record: {
           status: previous.status, at: previous.at, upstreamStatus: previous.upstreamStatus,
           stage: previous.stage, traceId: previous.traceId, retryAt: previous.retryAt, rateLimit: previous.rateLimit, ntfyCode: previous.ntfyCode, attempts: previous.attempts,
+            retryDisposition: previous.retryDisposition, deliveryWindowEnd: previous.deliveryWindowEnd, rateLimitPolicy: previous.rateLimitPolicy,
         } })
         stage = 'github-fetch'
         const response = await fetch(this.env.MEALS_URL, { cache: 'no-store', signal: AbortSignal.timeout(10000) })
@@ -83,7 +92,7 @@ export class Sender extends DurableObject {
         const reserved = await this.ctx.storage.transaction(async transaction => {
           const current = await transaction.get(item.key)
           if (current && !canRetry(current)) return current
-          await transaction.put(item.key, { status: 'attempting', at: new Date().toISOString(), traceId, attempts: (current ? (current.attempts ?? 1) : 0) + 1, previous: current ?? null })
+          await transaction.put(item.key, { status: 'attempting', at: new Date().toISOString(), traceId, attempts: (current ? (current.attempts ?? 1) : 0) + 1, previous: current ?? null, deliveryWindowEnd: manual ? undefined : Math.floor(scheduled / 60000) * 60000 + 15 * 60000 })
           return null
         })
         if (reserved) return Response.json({ status: 'duplicate', record: { status: reserved.status, at: reserved.at } })
@@ -106,17 +115,24 @@ export class Sender extends DurableObject {
           const retryHeader = sent.headers.get('Retry-After')
           const delay = retryHeader && /^\d+$/.test(retryHeader) ? Number(retryHeader) * 1000 : 300000
           const retryAt = retryHeader && !/^\d+$/.test(retryHeader) && Number.isFinite(Date.parse(retryHeader)) ? Date.parse(retryHeader) : Date.now() + delay
+          const deadline = manual ? undefined : Math.floor(scheduled / 60000) * 60000 + 15 * 60000
           const details = {
+            rateLimitPolicy: sent.headers.get('RateLimit-Policy') ?? undefined,
+            deliveryWindowEnd: deadline,
+            retryDisposition: sent.status !== 429 ? 'not-retryable'
+              : deadline && retryAt >= deadline ? 'retry-after-outside-window'
+              : 'waiting-for-retry',
             ntfyCode: Number.isFinite(errorBody.code) ? errorBody.code : undefined,
             retryAt, rateLimit: sent.headers.get('RateLimit') ?? undefined,
           }
           const attempt = await this.ctx.storage.get(item.key)
+          if (sent.status === 429 && (attempt?.attempts ?? 1) >= 3) details.retryDisposition = 'attempt-limit'
           await this.ctx.storage.put(item.key, { ...attempt, status: 'rejected', at: new Date().toISOString(), stage: 'ntfy-http', upstreamStatus: sent.status, traceId, ...details })
           return failure(new Error('ntfy request rejected'), this.env, 'ntfy-http', traceId, 502, sent.status, details)
         }
         stage = 'storage-accepted'
-        await this.ctx.storage.put(item.key, { ...(await this.ctx.storage.get(item.key)), status: 'accepted', at: new Date().toISOString(), traceId })
-        console.log(JSON.stringify({ status: 'accepted', date: item.date, meal, traceId }))
+        await this.ctx.storage.put(item.key, { ...(await this.ctx.storage.get(item.key)), status: 'accepted', at: new Date().toISOString(), traceId, rateLimit: sent.headers.get('RateLimit') ?? undefined, rateLimitPolicy: sent.headers.get('RateLimit-Policy') ?? undefined })
+        console.log(JSON.stringify({ status: 'accepted', date: item.date, meal, traceId, rateLimit: sent.headers.get('RateLimit') ?? undefined, rateLimitPolicy: sent.headers.get('RateLimit-Policy') ?? undefined }))
         return Response.json({ status: 'accepted', date: item.date, meal, traceId })
       } catch (error) {
         return failure(error, this.env, stage, traceId)
@@ -125,11 +141,19 @@ export class Sender extends DurableObject {
 }
 export default {
   async scheduled(event, env) {
-    const meal = scheduledMeal(event.scheduledTime)
-    if (!meal) { console.log('Skipped non-matching meal time'); return }
-    const response = await invoke(env, { meal, scheduled: event.scheduledTime })
-    console.log(await response.text())
-    if (!response.ok) throw Error('Scheduled delivery failed; inspect the preceding stage and traceId')
+    // Tick every five minutes, but keep the original meal timestamp for
+    // the existing strict 15-minute deadline and date/meal deduplication key.
+    const minute = Math.floor(event.scheduledTime / 60000) * 60000
+    for (const delay of [0, 5, 10]) {
+      const scheduled = minute - delay * 60000
+      const meal = scheduledMeal(scheduled)
+      if (!meal) continue
+      const response = await invoke(env, { meal, scheduled })
+      console.log(await response.text())
+      if (!response.ok) throw Error('Scheduled delivery failed; inspect the preceding stage and traceId')
+      return
+    }
+    console.log('Skipped non-matching meal window')
   },
   async fetch(request, env) {
     if (!env.ADMIN_TOKEN || request.headers.get('Authorization') !== `Bearer ${env.ADMIN_TOKEN}`) {
