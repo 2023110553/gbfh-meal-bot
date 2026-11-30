@@ -18,7 +18,7 @@ function Read-Lines([string]$Markup) {
     $clean -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ }
 }
 $updated = 0
-$offsets = if ($HtmlPath) { @(0) } else { @(0, 7) }
+$offsets = if ($HtmlPath) { @(0) } else { @(0, 7, 14, 21) }
 foreach ($offset in $offsets) {
     $week = $sunday.AddDays($offset)
     try {
