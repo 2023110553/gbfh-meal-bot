@@ -58,6 +58,13 @@ $target = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPat
 $tmp = "$target.$([guid]::NewGuid()).tmp"
 try {
     [IO.File]::WriteAllText($tmp, ($meals | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
-    if ([IO.File]::Exists($target)) { [IO.File]::Replace($tmp, $target, $null) } else { [IO.File]::Move($tmp, $target) }
+    if ([IO.File]::Exists($target)) {
+        # Windows PowerShell 5.1 binds $null to an empty string for this
+        # .NET Framework overload. Use a real backup path instead.
+        $backup = "$target.$([guid]::NewGuid()).bak"
+        [IO.File]::Replace($tmp, $target, $backup)
+        # Replacement already succeeded; a cleanup failure must not prevent upload.
+        try { [IO.File]::Delete($backup) } catch { Write-Warning "Saved meals, but could not remove backup: $backup" }
+    } else { [IO.File]::Move($tmp, $target) }
 } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
 Write-Output "Updated $updated dates in $target"
