@@ -15,6 +15,33 @@ function failure(error, env, stage, traceId, status = 500, httpStatus, details =
   return Response.json(result, { status })
 }
 
+
+async function readNtfyQuota() {
+  // Match the anonymous authentication used by publishing. This GET does not
+  // publish a message. Egress may differ from an earlier delivery attempt.
+  try {
+    const response = await fetch('https://ntfy.sh/v1/account', {
+      method: 'GET', cache: 'no-store', signal: AbortSignal.timeout(10000),
+    })
+    if (!response.ok) return { status: 'unavailable', httpStatus: response.status }
+    const account = await response.json()
+    return {
+      status: 'snapshot',
+      checkedAt: new Date().toISOString(),
+      basis: account.limits?.basis,
+      dailyLimit: account.limits?.messages,
+      used: account.stats?.messages,
+      remaining: account.stats?.messages_remaining,
+      resetAt: Number.isFinite(account.stats?.reset_at)
+        ? new Date(account.stats.reset_at * 1000).toISOString() : undefined,
+      rateLimit: response.headers.get('RateLimit') ?? undefined,
+      rateLimitPolicy: response.headers.get('RateLimit-Policy') ?? undefined,
+    }
+  } catch {
+    return { status: 'unavailable' }
+  }
+}
+
 export class Sender extends DurableObject {
   async fetch(request) {
       const traceId = crypto.randomUUID()
@@ -27,7 +54,7 @@ export class Sender extends DurableObject {
         stage = 'storage-read'
         const previous = await this.ctx.storage.get(item.key)
         if (inspect) {
-          return Response.json({ status: 'record', date: item.date, meal, record: previous ? {
+          return Response.json({ status: 'record', date: item.date, meal, ntfyQuota: await readNtfyQuota(), record: previous ? {
             status: previous.status, at: previous.at, upstreamStatus: previous.upstreamStatus,
             stage: previous.stage, traceId: previous.traceId, retryAt: previous.retryAt, rateLimit: previous.rateLimit, ntfyCode: previous.ntfyCode, attempts: previous.attempts,
             error: previous.error ? safeError(new Error(previous.error), this.env) : undefined,
