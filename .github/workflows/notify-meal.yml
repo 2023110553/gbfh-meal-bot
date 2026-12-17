@@ -1,11 +1,6 @@
-name: Meal notifications
+name: Meal preview (delivery is owned by Cloudflare)
 
 on:
-  schedule:
-    # GitHub Actions cron uses UTC (22:00/02:00/08:00 UTC = 07:00/11:00/17:00 KST).
-    - cron: '0 22 * * *'
-    - cron: '0 2 * * *'
-    - cron: '0 8 * * *'
   workflow_dispatch:
     inputs:
       meal:
@@ -26,9 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Send selected meal notification
+      - name: Preview selected meal (no notification sent)
         env:
-          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           EVENT_NAME: ${{ github.event_name }}
           SCHEDULE: ${{ github.event.schedule }}
           CHOSEN_MEAL: ${{ inputs.meal }}
@@ -44,4 +38,4 @@ jobs:
               *) echo "Unknown scheduled trigger: $SCHEDULE"; exit 1 ;;
             esac
           fi
-          MEAL="$meal" node notify-meal.mjs
+          MEAL="$meal" node notify-meal.mjs --preview

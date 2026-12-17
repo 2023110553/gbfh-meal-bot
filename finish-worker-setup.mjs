@@ -52,7 +52,7 @@ async function call(preview, inspectRecord = inspect, probe = false) {
     if (response.status === 401 && preview && attempt < 5) { await new Promise(resolve => setTimeout(resolve, 2000)); continue }
     if (!response.ok) {
       const detail = await response.json().catch(() => ({}))
-      console.error("WORKER_FAILURE", JSON.stringify({ httpStatus: response.status, stage: detail.stage, upstreamStatus: detail.upstreamStatus, traceId: detail.traceId, ntfyCode: detail.ntfyCode, retryAt: detail.retryAt ? new Date(detail.retryAt).toISOString() : undefined, rateLimit: detail.rateLimit, message: detail.message }))
+      console.error("WORKER_FAILURE", JSON.stringify({ httpStatus: response.status, provider: detail.provider, stage: detail.stage, results: detail.results, upstreamStatus: detail.upstreamStatus, message: detail.message }))
       throw Error("Worker request failed. Inspect the stage and traceId above; no automatic resend was attempted.")
     }
     return response.json()
@@ -76,8 +76,8 @@ if (!dryRun) {
   const sent = await call(false)
   if (sent.status === 'duplicate') console.log('DUPLICATE_BLOCKED', sent.record?.status)
   else {
-    if (sent.status !== 'accepted') throw Error('ntfy acceptance not confirmed.')
-    console.log('NTFY_ACCEPTED', sent.date, sent.meal)
+    if (sent.status !== 'accepted') throw Error('Telegram acceptance not confirmed.')
+    console.log('TELEGRAM_ACCEPTED', sent.date, sent.meal)
     if ((await call(false)).status !== 'duplicate') throw Error('Duplicate check failed.')
     console.log('DUPLICATE_BLOCKED')
   }

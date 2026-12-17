@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "deploy:worker": "wrangler deploy",
+    "deploy:worker": "wrangler deploy --config wrangler.cron.jsonc",
+    "setup:telegram": "node setup-telegram.mjs",
     "logs:worker": "wrangler tail",
     "build:holidays": "node scripts/build-holidays.mjs",
     "test:runtime": "node --test test/runtime-check.mjs"
